@@ -315,3 +315,173 @@ def create_model(model_name, parameters, seed):
         )
 
     raise ValueError(f"Unknown model: {model_name}")
+
+
+# Objective function
+def evaluate_solution(vector, model_name, search_space, X_train, y_train, X_val, y_val, seed):
+    parameters = decode_solution(vector, search_space)
+
+    preprocessor = create_preprocessor(X_train)
+    model = create_model(
+        model_name,
+        parameters,
+        seed
+    )
+
+    pipeline = Pipeline([
+        ("preprocessing", preprocessor),
+        ("model", model)
+    ])
+
+    pipeline.fit(X_train, y_train)
+    predictions = pipeline.predict(X_val)
+
+    validation_f1 = f1_score(
+        y_val,
+        predictions,
+        average="macro",
+        zero_division=0
+    )
+
+    return -validation_f1
+
+# Random Search
+def random_search(objective, dimension, budget, seed):
+    rng = np.random.default_rng(seed)
+
+    best_solution = None
+    best_score = float("inf")
+    history = []
+
+    for _ in range(budget):
+        solution = rng.random(dimension)
+        score = objective(solution)
+
+        if score < best_score:
+            best_score = score
+            best_solution = solution.copy()
+
+        history.append(-best_score)
+
+    return best_solution, best_score, history
+
+# Differential evaluation
+def differential_evalutaion(objective, dimension, budget, seed, population_size=POPULATION_SIZE, F=0.8, CR=0.9):
+    rng = np.random.default_rng(seed)
+    population_size = min(population_size, budget)
+
+    population = rng.random((population, dimension))
+    scores = np.array([
+        objective(individual),
+        for individual in population
+    ])
+
+    history = []
+    best_index = np.argmin(scores)
+    history.extend([-np.min(scores)] * population_size)
+    evaluations = population_size
+
+    while evaluations < budget:
+        for i in range(population_size):
+            if evaluations >= budget:
+                break
+
+            candidates = [
+                j for j in range(population_size)
+                if j != i
+            ]
+
+            a, b, c = rng.choice(
+                candidates,
+                size=3,
+                replace=False
+            )
+
+            # Muataion
+            mutant = (population[a] * F * (population[b] - population[c]))
+            mutant = np.clip(mutant, 0, 1)
+
+            # Crossover
+            trial = population[i].copy()
+            random_dimension = rng.integers(dimension)
+
+            for j in range(dimension):
+                if rng.random() < CR or j == random_dimension:
+                    trial[j] = mutant[j]
+
+            trial_score = objective(trial)
+            evaluations += 1
+
+            # Selection
+            if trial_score < scores[i]:
+                population[i] = trial
+                scores[i] = trial_score
+
+            history.append(-np.min(scores))
+
+    best_index = np.argmin(scores)
+    
+    return (population[best_index].copy(), scores[best_index], history)
+
+# Particle swarm optimization 
+def particle_swarm_optimization(
+    objective,
+    dimension,
+    budget,
+    seed,
+    population_size=POPULATION_SIZE,
+    w=0.7,
+    c1=1.5,
+    c2=1.5
+):
+    rng = np.random.default_rng(seed)
+    population_size = min(population_size, budget)
+    positions = rng.random((population_size, dimension))
+
+    velocities = rng.uniform(-0.1, 0.1, (population_size, dimension))
+    scores = np.array([objective(position) for position in positions])
+
+    personal_best_positions = positions.copy()
+    personal_best_scores = scores.copy()
+
+    global_best_index = np.argmin(scores)
+    global_best_position = positions[global_best_index].copy()
+    global_best_score = scores[global_best_index]
+
+    history = [-global_best_score] * population_size
+    evaluations = population_size
+
+    while evaluations < budget:
+        for i in range(population_size):
+            if evaluations >= budget:
+                break
+
+            r1 = rng.random(dimension)
+            r2 = rng.random(dimension)
+
+            velocities[i] = (
+                w * velocities[i] + c1 * r1 * (personal_best_positions[i] - positions[i]) 
+                + c2 * r2 * (global_best_position - positions[i]) 
+            )
+
+            positions[i] += velocities[i]
+            positions[i] = np.clip(positions[i], 0, 1)
+
+            score = objective(positions[i])
+            evaluations += 1
+
+            if score < personal_best_scores[i]:
+                personal_best_scores[i] = score
+                personal_best_positions[i] = (positions[i].copy())
+
+            if score < global_best_score:
+                global_best_score = score
+                global_best_position = (positions[i].copy())
+
+            history.append(-global_best_score)
+
+    return (
+        global_best_position,
+        global_best_score,
+        history
+    )
