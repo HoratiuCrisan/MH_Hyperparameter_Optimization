@@ -205,3 +205,113 @@ def create_preprocessor(X):
         ])
 
     return ColumnTransformer(transformers=transformers)
+
+# Hyperparameter search spaces
+SEARCH_SPACES = {
+    "Random Forest": [
+        {
+            "name": "n_estimators",
+            "type": "integer",
+            "low": 50,
+            "high": 300
+        },
+        {
+            "name": "max_depth",
+            "type": "categorical",
+            "values": [None, 5, 10, 20, 30]
+        },
+        {
+            "name": "min_samples_split",
+            "type": "integer",
+            "low": 2,
+            "high": 100
+        },
+        {
+            "name": "max_features",
+            "type": "categorical",
+            "values": ["sqrt", "log2", None]
+        }
+    ],
+
+    "SVM": [
+         {
+            "name": "C",
+            "type": "continuous_log",
+            "low": 0.01,
+            "high": 100
+        },
+
+        {
+            "name": "gamma",
+            "type": "continuous_log",
+            "low": 0.0001,
+            "high": 1
+        },
+
+        {
+            "name": "kernel",
+            "type": "categorical",
+            "values": ["rbf", "linear", "poly"]
+        },
+
+        {
+            "name": "degree",
+            "type": "integer",
+            "low": 2,
+            "high": 5
+        }
+    ]
+}
+
+# Normalized solutions decoding
+def decode_solution(vector, search_space):
+    parameters = {}
+
+    for value, parameter in zip(vector, search_space):
+        value = float(np.clip(value, 0, 1))
+
+        name = parameter["name"]
+        parameter_type = parameter["type"]
+
+        if parameter_type == "'integer":
+            decoded = round(
+                parameter["low"] + value * (parameter["high"] - parameter["low"])
+            )
+        elif parameter_type == "continuous_log":
+            log_low = np.log10(parameter["low"])
+            log_high = np.log10(parameter["high"])
+
+            decoded = 10 ** (log_low + value * (log_high - log_low))
+        elif parameter_type == "categorical":
+            values = parameter["values"]
+            index = min(int(value * len(values)), len(values) - 1)
+            decoded = values[index]
+        else:
+            raise ValueError(f"Unknown parameter type {parameter_type}")
+
+        parameters["name"] = decoded
+
+    return parameters
+
+# Model creation
+def create_model(model_name, parameters, seed):
+    if model_name == "Random Forest":
+        return RandomForestClassifier(
+            n_estimators=int(parameters["n_estimators"]),
+            max_depth=parameters["max_depth"],
+            min_samples_split=int(parameters["min_samples_split"]),
+            max_features=parameters["max_features"],
+            random_state=seed,
+            n_jobs=-1
+        )
+
+    if model_name == "SVM":
+        return SVC(
+            C=float(parameters["C"]),
+            gamma=float(parameters["gamma"]),
+            kernel=parameters["kernel"],
+            degree=int(parameters["kernel"]),
+            cache_size=1000
+        )
+
+    raise ValueError(f"Unknown model: {model_name}")
