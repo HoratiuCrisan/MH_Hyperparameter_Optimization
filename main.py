@@ -5,6 +5,8 @@ import os
 import openml
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from sklearn.compose import ColumnTransformer
@@ -21,7 +23,7 @@ from sklearn.svm import SVC
 RANDOM_STATE = 42
 BUDGETS = [25, 50, 100]
 POPULATION_SIZE = 10
-N_REPETITIONS = 1
+N_REPETITIONS = 5
 MAX_SAMPLES_PER_DATASET = 8000
 
 # Set the directory for the project results
@@ -35,7 +37,7 @@ DATASETS = {
     "Mushroom": 24
 }
 
-MODELS = ["Random Forset", "SVM"]
+MODELS = ["Random Forest", "SVM"]
 
 ALGORITHMS = [
     "Random Search",
@@ -74,13 +76,10 @@ def load_dataset(dataset_name, dataset_id):
 
         fault_matrix = X[fault_columns].apply(
             pd.to_numeric,
-            error="coerce"
-        ).fillna
-
-        fault_matrix["Other_Faults"] = pd.to_numeric(
-            y,
             errors="coerce"
-        ).fillna(0).to_numpy()
+        ).fillna(0)
+
+        fault_matrix["Other_Faults"] = (fault_matrix.sum(axis=1) == 0).astype(int)
 
         fault_names = [
             "Pastry",
@@ -195,14 +194,15 @@ def create_preprocessor(X):
             ("imputer", SimpleImputer(strategy="median")),
             ("scaler", StandardScaler())
         ])
-
         transformers.append(("numerical", numerical_pipeline, numerical_columns))
+        
 
     if categorical_columns:
         categorical_pipeline = Pipeline([
             ("imputer", SimpleImputer(strategy="most_frequent")),
             ("onehot", OneHotEncoder(handle_unknown="ignore"))
         ])
+        transformers.append(("categorical", categorical_pipeline, categorical_columns))
 
     return ColumnTransformer(transformers=transformers)
 
@@ -273,7 +273,7 @@ def decode_solution(vector, search_space):
         name = parameter["name"]
         parameter_type = parameter["type"]
 
-        if parameter_type == "'integer":
+        if parameter_type == "integer":
             decoded = round(
                 parameter["low"] + value * (parameter["high"] - parameter["low"])
             )
@@ -289,7 +289,7 @@ def decode_solution(vector, search_space):
         else:
             raise ValueError(f"Unknown parameter type {parameter_type}")
 
-        parameters["name"] = decoded
+        parameters[name] = decoded
 
     return parameters
 
@@ -310,7 +310,7 @@ def create_model(model_name, parameters, seed):
             C=float(parameters["C"]),
             gamma=float(parameters["gamma"]),
             kernel=parameters["kernel"],
-            degree=int(parameters["kernel"]),
+            degree=int(parameters["degree"]),
             cache_size=1000
         )
 
@@ -370,9 +370,9 @@ def differential_evalutaion(objective, dimension, budget, seed, population_size=
     rng = np.random.default_rng(seed)
     population_size = min(population_size, budget)
 
-    population = rng.random((population, dimension))
+    population = rng.random((population_size, dimension))
     scores = np.array([
-        objective(individual),
+        objective(individual)
         for individual in population
     ])
 
@@ -398,7 +398,7 @@ def differential_evalutaion(objective, dimension, budget, seed, population_size=
             )
 
             # Muataion
-            mutant = (population[a] * F * (population[b] - population[c]))
+            mutant = (population[a] + F * (population[b] - population[c]))
             mutant = np.clip(mutant, 0, 1)
 
             # Crossover
@@ -485,3 +485,241 @@ def particle_swarm_optimization(
         global_best_score,
         history
     )
+
+# Optimizer seleciton
+def run_optimizer(algorithm, objective, dimension, budget, seed):
+    if algorithm == "Random Search":
+        return random_search(objective, dimension, budget, seed)
+
+    if algorithm == "Differential Evolution":
+        return differential_evalutaion(objective, dimension, budget, seed)
+
+    if algorithm == "Particle Swarm Optimization":
+        return particle_swarm_optimization(objective, dimension, budget, seed)
+
+    raise ValueError(f"Unknown algorithm: {algorithm}")
+
+# Final test evaluation
+def evaluate_on_test_set(model_name, parameters, X_train_val, y_train_val, X_test, y_test, seed):
+    pipeline = Pipeline([
+        ("preprocessing", create_preprocessor(X_train_val)),
+        ("model", create_model(model_name, parameters, seed))
+    ])
+
+    pipeline.fit(X_train_val, y_train_val)
+    predictions = pipeline.predict(X_test)
+    test_accuracy = accuracy_score(y_test, predictions)
+
+    test_f1 = f1_score(
+        y_test,
+        predictions,
+        average="macro",
+        zero_division=0
+    )
+
+    return test_accuracy, test_f1
+
+# Convergence plots
+def save_convergence_plot(dataset_name, model_name, budget, repetition, histories):
+    plt.figure(figsize=(9, 5))
+
+    for algorithm, history in histories.items():
+        plt.plot(
+            range(1, len(history) + 1),
+            history,
+            label=algorithm
+        )
+
+    plt.xlabel("Number of evaluations")
+    plt.ylabel("Best validation macro f1")
+    plt.title(
+        f"{dataset_name} - {model_name} - "
+        f"Budget {budget} - Repetition {repetition + 1}"
+    )
+    plt.legend()
+
+    filename = (
+        f"{dataset_name.replace(' ', '_')}_"
+        f"{model_name.replace(' ', '_')}_"
+        f"budget_{budget}_rep_{repetition + 1}.png"
+    )
+
+    plt.savefig(os.path.join(RESULTS_DIR, filename))
+
+    plt.close()
+
+
+
+def main():
+    all_results = []
+
+    # Load each dataset once
+    loaded_datasets = {}
+
+    for dataset_name, dataset_id in DATASETS.items():
+        loaded_datasets[dataset_name] = load_dataset(
+            dataset_name,
+            dataset_id
+        )
+
+    total_experiments = (len(DATASETS) * len(MODELS) * len(ALGORITHMS) * len(BUDGETS) * N_REPETITIONS)
+
+    experiment_counter = 0
+
+    print(f"Total optimizer runs: {total_experiments}\n")
+
+    for dataset_name, (X, y) in loaded_datasets.items():
+
+        for repetition in range(N_REPETITIONS):
+
+            split_seed = RANDOM_STATE + repetition
+
+            (
+                X_train,
+                X_val,
+                X_test,
+                y_train,
+                y_val,
+                y_test
+            ) = split_dataset(X, y, split_seed)
+
+            # Combining training and validation data after optimization is done
+            X_train_val = pd.concat([X_train, X_val], axis=0)
+
+            y_train_val = pd.concat([y_train, y_val], axis=0)
+
+            for model_name in MODELS:
+                search_space = SEARCH_SPACES[model_name]
+                dimension = len(search_space)
+
+                def objective(vector):
+                    return evaluate_solution(
+                        vector,
+                        model_name,
+                        search_space,
+                        X_train,
+                        y_train,
+                        X_val,
+                        y_val,
+                        split_seed
+                    )
+
+                for budget in BUDGETS:
+                    histories = {}
+
+                    for algorithm_index, algorithm in enumerate(ALGORITHMS):
+                        experiment_counter += 1
+                        print(f"Experiment {experiment_counter} / {total_experiments}\n")
+                        print(
+                            f"Dataset: {dataset_name} | "
+                            f"Model: {model_name} | "
+                            f"Algorithm: {algorithm} | "
+                            f"Budget {budget} | "
+                            f"Repetition: {repetition + 1}"
+                        )
+
+                        algorithm_seed = (RANDOM_STATE + repetition * 1000 + algorithm_index * 100)
+                        start_time = time.perf_counter()
+
+                        best_solution, best_score, history = (
+                            run_optimizer(
+                                algorithm,
+                                objective,
+                                dimension,
+                                budget,
+                                algorithm_seed
+                            )
+                        )
+
+                        runtime = (time.perf_counter() - start_time)
+
+                        best_parameters = decode_solution(
+                            best_solution,
+                            search_space
+                        )
+
+                        test_accuracy, test_f1 = (
+                            evaluate_on_test_set(
+                                model_name,
+                                best_parameters,
+                                X_train_val,
+                                y_train_val,
+                                X_test,
+                                y_test,
+                                split_seed
+                            )
+                        )
+
+                        best_validation_f1 = -best_score
+                        histories[algorithm] = history
+
+                        print(f"Best validation macro F1: {best_validation_f1:.4f}\n")
+                        print(f"Test accuracy: {test_accuracy:.4f}\n")
+                        print(f"Test macro F1: {test_f1:.4f}\n")
+                        print(f"Runtime: {runtime:.2f} seconds\n")
+
+                        all_results.append({
+
+                                "dataset": dataset_name,
+                                "model": model_name,
+                                "algorithm": algorithm,
+                                "budget": budget,
+                                "repetition": repetition + 1,
+                                "validation_macro_f1":
+                                    best_validation_f1,
+                                "test_accuracy":
+                                    test_accuracy,
+                                "test_macro_f1":
+                                    test_f1,
+                                "runtime_seconds":
+                                    runtime,
+                                "evaluations":
+                                    len(history),
+                                "best_hyperparameters":
+                                    json.dumps(best_parameters)
+                            })
+
+                    save_convergence_plot(
+                        dataset_name,
+                        model_name,
+                        budget,
+                        repetition,
+                        histories
+                    )
+
+        # Saving the results
+        results_df = pd.DataFrame(all_results)
+
+        results_df.to_csv(
+            os.path.join(
+                RESULTS_DIR,
+                "optimization results.csv"
+            ),
+            index=False
+        )
+
+        summary_df = (
+        results_df.groupby(
+            ["dataset", "model", "algorithm", "budget"]
+        ).agg({
+            "validation_macro_f1": "mean",
+            "test_accuracy": "mean",
+            "test_macro_f1": "mean",
+            "runtime_seconds": "mean"
+        }).reset_index())
+
+        summary_df.to_csv(
+            os.path.join(
+                RESULTS_DIR,
+                "summary_results.csv"
+            ),
+            index=False
+        )
+
+        print("\nSummary: ")
+        print(summary_df.to_string(index=False))
+        print(f"\nResults saved in '{RESULTS_DIR}' folder")
+
+
+if __name__ == "__main__":
+    main()
